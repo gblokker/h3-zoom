@@ -153,6 +153,27 @@ Job responses include `unique_id` (the database `id` UUID), `original_data`,
 `status`, `created_at`, and `finished_at`. Invalid UUIDs and pagination values
 return 422. The router is registered on `api.main.app`.
 
+## Python development checks
+
+Install the locked development dependencies and run these checks from the
+repository root:
+
+```sh
+uv sync --project api --frozen
+uv sync --project worker --frozen
+uv run --project api --frozen ruff check api
+uv run --project api --frozen ruff format --check api
+uv run --project api --frozen mypy --config-file api/pyproject.toml api
+uv run --project worker --frozen ruff check worker
+uv run --project worker --frozen ruff format --check worker
+uv run --project worker --frozen mypy --config-file worker/pyproject.toml worker
+```
+
+Both services configure mypy with the Pydantic plugin and check untyped function
+bodies, including tests. Ruff checks imports, common errors, Python upgrades,
+and simplifications. These static checks do not require running services or
+connection URLs.
+
 ## Migrations
 
 Run these commands from the repository root, with PostgreSQL running and `.env`

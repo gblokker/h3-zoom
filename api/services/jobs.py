@@ -14,9 +14,13 @@ class JobPublishError(Exception):
 async def publish_job(job_id: UUID) -> None:
     """Ensure the jobs queue exists and publish a persistent job reference."""
     try:
-        connection = await aio_pika.connect_robust(str(settings.rabbitmq_url), timeout=10)
+        connection = await aio_pika.connect_robust(
+            str(settings.rabbitmq_url), timeout=10
+        )
         async with connection:
-            channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
+            channel = await connection.channel(
+                publisher_confirms=True, on_return_raises=True
+            )
             # Declaration checks the queue and creates it if it does not exist.
             await channel.declare_queue("jobs", durable=True, timeout=10)
             await channel.default_exchange.publish(

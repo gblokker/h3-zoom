@@ -37,7 +37,9 @@ async def create_job(data: JobCreate, db: SessionDep) -> Job:
 async def read_jobs(
     db: SessionDep,
     offset: Annotated[int, Query(ge=0, description="Number of jobs to skip.")] = 0,
-    limit: Annotated[int, Query(ge=1, le=100, description="Maximum jobs to return.")] = 50,
+    limit: Annotated[
+        int, Query(ge=1, le=100, description="Maximum jobs to return.")
+    ] = 50,
 ) -> Jobs:
     jobs = await crud.get_jobs(db, limit=limit, offset=offset)
     return Jobs(jobs=[Job.model_validate(job) for job in jobs])

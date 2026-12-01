@@ -18,11 +18,15 @@ class JobPublisherTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def test_declares_durable_queue_before_publishing_persistent_reference(self) -> None:
+    async def test_declares_durable_queue_before_publishing_persistent_reference(
+        self,
+    ) -> None:
         job_id = uuid4()
 
         async def verify_queue_declared(*args, **kwargs):
-            self.channel.declare_queue.assert_awaited_once_with("jobs", durable=True, timeout=10)
+            self.channel.declare_queue.assert_awaited_once_with(
+                "jobs", durable=True, timeout=10
+            )
 
         publish = self.channel.default_exchange.publish
         publish.side_effect = verify_queue_declared
@@ -37,8 +41,10 @@ class JobPublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.content_type, "application/json")
         self.assertEqual(message.delivery_mode, DeliveryMode.PERSISTENT)
         self.assertEqual(message.message_id, str(job_id))
-        self.assertEqual(publish.call_args.kwargs,
-                         {"routing_key": "jobs", "mandatory": True, "timeout": 10})
+        self.assertEqual(
+            publish.call_args.kwargs,
+            {"routing_key": "jobs", "mandatory": True, "timeout": 10},
+        )
         self.connection.__aexit__.assert_awaited_once()
 
     async def test_connection_failure_is_wrapped(self) -> None:
@@ -47,7 +53,9 @@ class JobPublisherTests(unittest.IsolatedAsyncioTestCase):
             await publish_job(uuid4())
         self.connection.channel.assert_not_awaited()
 
-    async def test_queue_failure_prevents_publication_and_closes_connection(self) -> None:
+    async def test_queue_failure_prevents_publication_and_closes_connection(
+        self,
+    ) -> None:
         self.channel.declare_queue.side_effect = AMQPException("queue unavailable")
         with self.assertRaises(JobPublishError):
             await publish_job(uuid4())
@@ -55,7 +63,10 @@ class JobPublisherTests(unittest.IsolatedAsyncioTestCase):
         self.connection.__aexit__.assert_awaited_once()
 
     async def test_publish_failure_is_wrapped_and_closes_connection(self) -> None:
-        for error in (AMQPException("publish rejected"), TimeoutError("confirmation timed out")):
+        for error in (
+            AMQPException("publish rejected"),
+            TimeoutError("confirmation timed out"),
+        ):
             with self.subTest(error=error):
                 self.connection.reset_mock()
                 self.channel.default_exchange.publish.side_effect = error

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -15,10 +15,10 @@ async def lock_job(session: AsyncSession, job_id: UUID) -> Job | None:
 async def set_status(session: AsyncSession, job_id: UUID, status: JobStatus) -> None:
     """Update within the existing transaction without releasing its row lock."""
     finished_at = (
-        datetime.now(timezone.utc)
-        if status in (JobStatus.DONE, JobStatus.FAILURE)
-        else None
+        datetime.now(UTC) if status in (JobStatus.DONE, JobStatus.FAILURE) else None
     )
     await session.execute(
-        update(Job).where(Job.id == job_id).values(status=status, finished_at=finished_at)
+        update(Job)
+        .where(Job.id == job_id)
+        .values(status=status, finished_at=finished_at)
     )

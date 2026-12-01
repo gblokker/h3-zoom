@@ -1,6 +1,7 @@
 """Integration checks against a migrated PostgreSQL database."""
-from contextlib import aclosing
+
 import unittest
+from contextlib import aclosing
 from unittest.mock import AsyncMock, patch
 
 from api.core.db import engine, get_session, session_factory

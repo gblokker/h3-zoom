@@ -11,7 +11,6 @@ from worker.core.db import engine, job_session
 from worker.core.settings import settings
 from worker.crud import jobs
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -56,7 +55,9 @@ async def handle_message(message: AbstractIncomingMessage) -> None:
 
 async def main() -> None:
     try:
-        connection = await aio_pika.connect_robust(str(settings.rabbitmq_url), timeout=10)
+        connection = await aio_pika.connect_robust(
+            str(settings.rabbitmq_url), timeout=10
+        )
         async with connection:
             channel = await connection.channel()
             await channel.set_qos(prefetch_count=1)

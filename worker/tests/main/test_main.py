@@ -30,7 +30,9 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
 
     async def read_job(self) -> Job:
         async with session_factory() as session:
-            return await session.get(Job, self.job_id)
+            job = await session.get(Job, self.job_id)
+            assert job is not None
+            return job
 
     async def test_locks_row_through_delay_and_skips_duplicate_delivery(self) -> None:
         entered = asyncio.Event()
@@ -50,7 +52,8 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
                 async with session_factory.begin() as session:
                     with self.assertRaises(DBAPIError):
                         await session.scalar(
-                            select(Job).where(Job.id == self.job_id)
+                            select(Job)
+                            .where(Job.id == self.job_id)
                             .with_for_update(nowait=True)
                         )
                 duplicate = asyncio.create_task(process_job(self.job_id))
@@ -67,12 +70,15 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
             sleep.assert_called_once_with(2)
         job = await self.read_job()
         self.assertEqual(job.status, JobStatus.DONE)
+        assert job.finished_at is not None
         self.assertIsNotNone(job.finished_at.utcoffset())
 
     async def test_processing_exception_commits_failure(self) -> None:
-        with patch("worker.main.asyncio.sleep", side_effect=RuntimeError("work failed")):
-            with self.assertLogs("worker.main", level="ERROR"):
-                await process_job(self.job_id)
+        with (
+            patch("worker.main.asyncio.sleep", side_effect=RuntimeError("work failed")),
+            self.assertLogs("worker.main", level="ERROR"),
+        ):
+            await process_job(self.job_id)
         job = await self.read_job()
         self.assertEqual(job.status, JobStatus.FAILURE)
         self.assertIsNotNone(job.finished_at)
@@ -80,7 +86,9 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
             await process_job(self.job_id)
             sleep.assert_not_called()
 
-    async def test_failed_sql_savepoint_preserves_lock_until_failure_update(self) -> None:
+    async def test_failed_sql_savepoint_preserves_lock_until_failure_update(
+        self,
+    ) -> None:
         original_set_status = jobs.set_status
 
         async def set_status(session, job_id, status):
@@ -90,25 +98,31 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
                 async with session_factory.begin() as competitor:
                     with self.assertRaises(DBAPIError):
                         await competitor.scalar(
-                            select(Job).where(Job.id == job_id)
+                            select(Job)
+                            .where(Job.id == job_id)
                             .with_for_update(nowait=True)
                         )
             await original_set_status(session, job_id, status)
 
-        with patch("worker.main.asyncio.sleep", new=AsyncMock()):
-            with patch("worker.main.jobs.set_status", side_effect=set_status):
-                with self.assertLogs("worker.main", level="ERROR"):
-                    await process_job(self.job_id)
+        with (
+            patch("worker.main.asyncio.sleep", new=AsyncMock()),
+            patch("worker.main.jobs.set_status", side_effect=set_status),
+            self.assertLogs("worker.main", level="ERROR"),
+        ):
+            await process_job(self.job_id)
         self.assertEqual((await self.read_job()).status, JobStatus.FAILURE)
 
     async def test_cancellation_rolls_back_and_releases_row_lock(self) -> None:
-        with patch("worker.main.asyncio.sleep", side_effect=asyncio.CancelledError):
-            with self.assertRaises(asyncio.CancelledError):
-                await process_job(self.job_id)
+        with (
+            patch("worker.main.asyncio.sleep", side_effect=asyncio.CancelledError),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await process_job(self.job_id)
         async with session_factory.begin() as session:
             job = await session.scalar(
                 select(Job).where(Job.id == self.job_id).with_for_update(nowait=True)
             )
+            assert job is not None
             self.assertEqual(job.status, JobStatus.PENDING)
             self.assertIsNone(job.finished_at)
 
@@ -119,6 +133,7 @@ class MessageHandlerTests(unittest.IsolatedAsyncioTestCase):
         message.body = body
         # process() returns an async context manager synchronously.
         from unittest.mock import MagicMock
+
         message.process = MagicMock(return_value=AsyncMock())
         return message
 
@@ -147,7 +162,13 @@ class MessageHandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_database_error_propagates_to_requeue_context(self) -> None:
         message = self.message(json.dumps({"job_id": str(uuid4())}).encode())
-        with patch("worker.main.process_job", side_effect=OSError("database unavailable")):
-            with self.assertRaises(OSError):
-                await handle_message(message)
-        self.assertEqual(message.process.return_value.__aexit__.call_args.args[0], OSError)
+        with (
+            patch(
+                "worker.main.process_job", side_effect=OSError("database unavailable")
+            ),
+            self.assertRaises(OSError),
+        ):
+            await handle_message(message)
+        self.assertEqual(
+            message.process.return_value.__aexit__.call_args.args[0], OSError
+        )

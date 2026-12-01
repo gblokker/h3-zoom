@@ -1,6 +1,7 @@
 """Integration checks against a migrated PostgreSQL database; writes roll back."""
-from datetime import datetime, timezone
+
 import unittest
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import text
@@ -53,30 +54,39 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row.finished_at)
 
     async def test_finished_at_round_trip_for_terminal_statuses(self) -> None:
-        finished_at = datetime(2026, 12, 1, 12, 30, tzinfo=timezone.utc)
+        finished_at = datetime(2026, 12, 1, 12, 30, tzinfo=UTC)
         for status in (JobStatus.DONE, JobStatus.FAILURE):
-            job = Job(original_data="finished input", status=status, finished_at=finished_at)
+            job = Job(
+                original_data="finished input", status=status, finished_at=finished_at
+            )
             self.session.add(job)
             await self.session.flush()
             await self.session.refresh(job)
             self.assertEqual(job.finished_at, finished_at)
+            assert job.finished_at is not None
             self.assertIsNotNone(job.finished_at.utcoffset())
 
     async def test_database_rejects_null_created_at(self) -> None:
         with self.assertRaises(IntegrityError):
             await self.session.execute(
-                text("INSERT INTO jobs (original_data, created_at) VALUES ('input', NULL)")
+                text(
+                    "INSERT INTO jobs (original_data, created_at) VALUES ('input', NULL)"
+                )
             )
 
     async def test_database_rejects_unknown_status(self) -> None:
         with self.assertRaises(DBAPIError):
             await self.session.execute(
-                text("INSERT INTO jobs (original_data, status) VALUES ('input', 'unknown')")
+                text(
+                    "INSERT INTO jobs (original_data, status) VALUES ('input', 'unknown')"
+                )
             )
 
     async def test_database_rejects_null_data(self) -> None:
         with self.assertRaises(IntegrityError):
-            await self.session.execute(text("INSERT INTO jobs (original_data) VALUES (NULL)"))
+            await self.session.execute(
+                text("INSERT INTO jobs (original_data) VALUES (NULL)")
+            )
 
     async def test_database_rejects_duplicate_ids(self) -> None:
         job = Job(original_data="first")

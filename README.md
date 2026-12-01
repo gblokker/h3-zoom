@@ -1,8 +1,8 @@
 # H3 Zoom
 
 The database foundation uses PostgreSQL, SQLAlchemy's async ORM with `asyncpg`,
-and Alembic. The FastAPI backend provides job creation and read endpoints. The frontend and
-worker are not implemented yet.
+and Alembic. The FastAPI backend provides job creation and read endpoints, and
+the RabbitMQ worker processes jobs. The frontend is not implemented yet.
 
 ## Start locally
 
@@ -17,6 +17,7 @@ them into its connection URL. PostgreSQL data persists in a Docker volume.
 The `migrate` service waits for PostgreSQL to become healthy, applies all
 migrations, and exits successfully. The API waits for PostgreSQL readiness and
 successful migration completion and RabbitMQ readiness before starting.
+The worker waits for the same dependencies.
 
 ## FastAPI
 
@@ -72,7 +73,7 @@ Compose supplies the API's internal broker URL using `RABBITMQ_USER` and
 
 ## Model
 
-`api.models.Job` maps to `jobs` and is shared by the API and future worker:
+`api.models.Job` maps to `jobs` and is shared by the API and worker:
 
 | Column | Type | Behavior |
 | --- | --- | --- |
@@ -95,8 +96,43 @@ rolling back any uncommitted transaction. Explicitly commit successful writes.
 The engine and session factory are shared at module scope without caching
 decorators; creating the engine does not open a database connection.
 The API lifespan handler awaits `engine.dispose()` at shutdown.
-Workers can use `async with session_factory() as session:` from `api.core.db`
-and must await `engine.dispose()` during their own shutdown.
+The worker manages its own async engine and transaction-scoped sessions in
+`worker.core.db` and disposes its engine on shutdown.
+
+## Worker
+
+The worker starts with `docker compose up --build` and consumes the durable
+`jobs` queue using `aio-pika`. Each message contains `{"job_id": "<UUID>"}`.
+`worker.core.settings` reads `DATABASE_URL` and `RABBITMQ_URL` from the environment;
+Compose supplies both. `worker.crud.jobs` owns database operations, while
+`worker.main` receives messages and handles processing.
+
+Each job runs in one database transaction. A `SELECT ... FOR UPDATE` locks the
+requested row before setting `processing`, awaiting a nonblocking two-second
+delay, then setting `done` and `finished_at`. Processing exceptions roll back a
+savepoint and set `failure` and `finished_at` while retaining the row lock.
+The lock is released only when the outer transaction commits or rolls back.
+Other sessions therefore see the previous status until the final status commits;
+the intermediate `processing` status is not externally visible.
+
+The message is acknowledged only after commit. Completed or failed jobs are
+skipped on duplicate delivery. Invalid messages are rejected without requeue;
+messages for missing rows are logged and acknowledged. Infrastructure failures
+that prevent committing a final status cause rollback and requeue. Cancellation
+also rolls back, allowing redelivery instead of leaving a job stuck processing.
+
+Rebuild after worker changes with `docker compose up -d --build worker`.
+To run on the host, set the connection URLs documented in `.env.example`, then:
+
+```sh
+uv sync --project worker --frozen
+uv run --project worker python -m worker.main
+uv run --project worker python -m unittest discover -s worker/tests -t . -v
+```
+
+Worker integration tests require a migrated PostgreSQL database and clean up
+their own job rows. They verify locking, duplicate handling, rollback on
+cancellation, and failure handling using real PostgreSQL transactions.
 
 ## Job endpoints
 

@@ -2,7 +2,8 @@
 
 The database foundation uses PostgreSQL, SQLAlchemy's async ORM with `asyncpg`,
 and Alembic. The FastAPI backend provides job creation and read endpoints, and
-the RabbitMQ worker processes jobs. The frontend is not implemented yet.
+the RabbitMQ worker processes jobs. The React frontend uses TypeScript and Vite
+to create jobs and display their status.
 
 ## Start locally
 
@@ -18,6 +19,43 @@ The `migrate` service waits for PostgreSQL to become healthy, applies all
 migrations, and exits successfully. The API waits for PostgreSQL readiness and
 successful migration completion and RabbitMQ readiness before starting.
 The worker waits for the same dependencies.
+The frontend waits for the API to become healthy.
+
+## Frontend
+
+Open http://localhost:5173 (override `FRONTEND_PORT` in `.env` if needed).
+Click **Create job** to open the input dialog, enter job input, and submit.
+The table displays at most 10 jobs
+per page, oldest first, with **Previous** and **Next** controls. Use **Refresh**
+to update the current page. There is no polling; a comment in `useJobs.ts`
+notes where it could be added. Creating a job also refreshes the current page;
+new jobs appear at the end of the list, and a success message shows their ID.
+
+The frontend uses native `fetch` in `frontend/src/services/api.ts`. Browser
+requests go to `/api`; Nginx proxies them to the backend, so no CORS configuration
+is needed. Compose sets `API_PROXY_TARGET` to `http://api:8000` and Nginx reads
+it through its configuration template at startup. The Docker build uses Node
+to type-check and build the app, then copies only the static output into an
+Nginx runtime image running as UID/GID `101:101` on port 8080. No Node.js or
+Vite dev server runs in the final image. Rebuild after frontend changes:
+
+```sh
+docker compose up -d --build frontend
+```
+
+For frontend development with hot reload on the host, install Node.js 24 and run:
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+The API must be running. Vite's host proxy defaults to `http://localhost:8000`;
+set `API_PROXY_TARGET` in `frontend/.env.local` if the API uses a different host
+or port. This variable is used only by Vite, not exposed to browser code.
+Run `npm run build` to type-check and build the frontend. The resulting `dist/`
+is static output; serving it separately requires forwarding `/api` to FastAPI.
 
 ## FastAPI
 
@@ -26,7 +64,8 @@ http://localhost:8000/docs. Set `API_PORT` in `.env` to change the host port.
 
 `api/Dockerfile` uses a build stage to install locked dependencies with `uv`
 and copies the resulting virtual environment into the runtime image. It runs
-Uvicorn without hot reload or source bind mounts. Rebuild after code changes:
+Uvicorn. Compose enables hot reload with a source bind mount for development.
+Rebuild after dependency changes:
 
 ```sh
 docker compose up -d --build api

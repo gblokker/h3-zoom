@@ -1,0 +1,88 @@
+main {
+  max-width: 72rem;
+  margin: 2.5rem auto;
+  padding: 0 1rem;
+}
+
+header {
+  margin-bottom: 2rem;
+}
+
+.app-name {
+  color: #334155;
+  font-weight: 600;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2rem;
+}
+
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+section {
+  margin-bottom: 1.5rem;
+  padding: 1.5rem;
+  border: 1px solid #dce2eb;
+  border-radius: 0.5rem;
+  background: #fff;
+}
+
+.toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.toolbar,
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.toolbar {
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.toolbar h2 {
+  margin: 0;
+}
+
+.pagination {
+  margin-top: 1.5rem;
+}
+
+.error,
+.notice {
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: #991b1b;
+}
+
+.notice {
+  margin: 0 0 1rem;
+  color: #166534;
+}
+
+.notice:empty {
+  display: none;
+}
+
+@media (max-width: 40rem) {
+  main {
+    margin-top: 1.5rem;
+  }
+
+  section {
+    padding: 1rem;
+  }
+}

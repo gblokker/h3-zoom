@@ -1,0 +1,40 @@
+.create-job-dialog {
+  width: min(32rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  overflow-y: auto;
+  padding: 1.5rem;
+  border: 1px solid #dce2eb;
+  border-radius: 0.5rem;
+  color: inherit;
+  background: #fff;
+}
+
+.create-job-dialog::backdrop {
+  background: rgb(15 23 42 / 50%);
+}
+
+.create-job-dialog form {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.create-job-dialog textarea {
+  width: 100%;
+  padding: 0.75rem;
+  resize: vertical;
+  border: 1px solid #64748b;
+  border-radius: 0.25rem;
+  font: inherit;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.creation-error {
+  color: #991b1b;
+  overflow-wrap: anywhere;
+}

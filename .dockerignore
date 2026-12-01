@@ -4,3 +4,7 @@
 **/__pycache__
 .mypy_cache
 .pytest_cache
+**/node_modules
+**/dist
+**/.env.local
+**/.env.*.local

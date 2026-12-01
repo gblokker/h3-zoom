@@ -172,12 +172,15 @@ To run on the host, set the connection URLs documented in `.env.example`, then:
 ```sh
 uv sync --project worker --frozen
 uv run --project worker python -m worker.main
-uv run --project worker python -m unittest discover -s worker/tests -t . -v
+uv run --project worker pytest worker/tests
 ```
 
-Worker integration tests require a migrated PostgreSQL database and clean up
-their own job rows. They verify locking, duplicate handling, rollback on
-cancellation, and failure handling using real PostgreSQL transactions.
+Worker tests mock database sessions and RabbitMQ connections. They check that
+locking is requested before processing, completion receives the calculated score,
+terminal or missing jobs are skipped, and errors and cancellation reach the
+delivery context. Consumer-loop tests check that a failed delivery does not stop
+later deliveries and that shutdown disposes the mocked engine. Tests require no
+running services or connection configuration.
 
 ## Job endpoints
 
@@ -243,9 +246,28 @@ To apply migrations through Docker after changing code:
 docker compose run --build --rm migrate
 ```
 
-Run the database integration checks against a migrated database (test writes
-are rolled back):
+## Python tests
+
+Python tests use pytest and pytest-asyncio, included in each service's development
+dependencies. Each service's `tests/conftest.py` supplies deterministic settings
+before application imports, disables dotenv loading, and replaces database and
+RabbitMQ connection factories. Unexpected network connections fail immediately.
+Tests run without `.env` files, environment setup, Docker, or running services.
+HTTP endpoint tests use an in-process ASGI client; test doubles use pytest's
+`monkeypatch`, without `unittest` or `unittest.mock`.
+
+The suite covers application decisions, query construction, response mapping,
+operation order, and error handling. It does not simulate or verify PostgreSQL
+constraints, real transaction rollback or concurrent locking, migration upgrades,
+or RabbitMQ delivery semantics. Tests that depended on those guarantees have
+been removed rather than replaced with assertions about fabricated behavior.
 
 ```sh
-uv run --project api python -m unittest discover -s api/tests -t . -v
+uv run --project api pytest api/tests
+uv run --project worker pytest worker/tests
 ```
+
+From inside `api/` or `worker/`, run `uv run pytest` to discover that service's
+tests automatically. Add `-k name` to select tests, `-x` to stop at the first failure, or
+`--collect-only` to inspect discovery without running tests. Related cases stay
+grouped using pytest's built-in subtests.

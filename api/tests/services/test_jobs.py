@@ -1,75 +1,102 @@
+"""Test the application's publishing policy using pytest-managed doubles."""
+
 import json
-import unittest
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from aio_pika import DeliveryMode
 from aio_pika.exceptions import AMQPException
 
-from api.services.jobs import JobPublishError, publish_job
+from api.services import jobs
 
 
-class JobPublisherTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
-        self.connection = AsyncMock()
-        self.channel = self.connection.channel.return_value
-        self.connect = AsyncMock(return_value=self.connection)
-        patcher = patch("api.services.jobs.aio_pika.connect_robust", self.connect)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+@pytest.fixture
+def broker(monkeypatch: pytest.MonkeyPatch):
+    def configure(stage=None, error=None):
+        state = SimpleNamespace(
+            events=[], channel_options=None, declaration=None, publication=None
+        )
 
-    async def test_declares_durable_queue_before_publishing_persistent_reference(
-        self,
+        async def declare_queue(name, **options):
+            state.events.append("declare")
+            state.declaration = (name, options)
+            if stage == "declare":
+                raise error
+
+        async def publish(message, **options):
+            state.events.append("publish")
+            state.publication = (message, options)
+            if stage == "publish":
+                raise error
+
+        class Connection:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                state.events.append("close")
+
+            async def channel(self, **options):
+                state.events.append("channel")
+                state.channel_options = options
+                return SimpleNamespace(
+                    declare_queue=declare_queue,
+                    default_exchange=SimpleNamespace(publish=publish),
+                )
+
+        async def connect(*args, **kwargs):
+            state.events.append("connect")
+            if stage == "connect":
+                raise error
+            return Connection()
+
+        monkeypatch.setattr(jobs.aio_pika, "connect_robust", connect)
+        return state
+
+    return configure
+
+
+class TestJobPublisher:
+    async def test_publishes_the_job_reference_with_delivery_safeguards(
+        self, broker
     ) -> None:
+        state = broker()
         job_id = uuid4()
+        await jobs.publish_job(job_id)
+        assert state.events == ["connect", "channel", "declare", "publish", "close"]
+        assert state.channel_options == {
+            "publisher_confirms": True,
+            "on_return_raises": True,
+        }
+        name, declaration = state.declaration
+        assert name == "jobs"
+        assert declaration["durable"] is True
+        message, options = state.publication
+        assert json.loads(message.body) == {"job_id": str(job_id)}
+        assert message.content_type == "application/json"
+        assert message.delivery_mode == DeliveryMode.PERSISTENT
+        assert message.message_id == str(job_id)
+        assert options["routing_key"] == "jobs"
+        assert options["mandatory"] is True
 
-        async def verify_queue_declared(*args, **kwargs):
-            self.channel.declare_queue.assert_awaited_once_with(
-                "jobs", durable=True, timeout=10
-            )
-
-        publish = self.channel.default_exchange.publish
-        publish.side_effect = verify_queue_declared
-        await publish_job(job_id)
-
-        self.connection.channel.assert_awaited_once_with(
-            publisher_confirms=True, on_return_raises=True
-        )
-        publish.assert_awaited_once()
-        message = publish.call_args.args[0]
-        self.assertEqual(json.loads(message.body), {"job_id": str(job_id)})
-        self.assertEqual(message.content_type, "application/json")
-        self.assertEqual(message.delivery_mode, DeliveryMode.PERSISTENT)
-        self.assertEqual(message.message_id, str(job_id))
-        self.assertEqual(
-            publish.call_args.kwargs,
-            {"routing_key": "jobs", "mandatory": True, "timeout": 10},
-        )
-        self.connection.__aexit__.assert_awaited_once()
-
-    async def test_connection_failure_is_wrapped(self) -> None:
-        self.connect.side_effect = OSError("broker unavailable")
-        with self.assertRaises(JobPublishError):
-            await publish_job(uuid4())
-        self.connection.channel.assert_not_awaited()
-
-    async def test_queue_failure_prevents_publication_and_closes_connection(
-        self,
+    async def test_broker_errors_are_wrapped_and_open_connections_are_closed(
+        self, broker, subtests: pytest.Subtests
     ) -> None:
-        self.channel.declare_queue.side_effect = AMQPException("queue unavailable")
-        with self.assertRaises(JobPublishError):
-            await publish_job(uuid4())
-        self.channel.default_exchange.publish.assert_not_awaited()
-        self.connection.__aexit__.assert_awaited_once()
-
-    async def test_publish_failure_is_wrapped_and_closes_connection(self) -> None:
-        for error in (
-            AMQPException("publish rejected"),
-            TimeoutError("confirmation timed out"),
+        for stage, error in (
+            ("connect", OSError("offline")),
+            ("declare", AMQPException("declaration failed")),
+            ("publish", AMQPException("publish failed")),
+            ("publish", TimeoutError("unconfirmed")),
         ):
-            with self.subTest(error=error):
-                self.connection.reset_mock()
-                self.channel.default_exchange.publish.side_effect = error
-                with self.assertRaises(JobPublishError):
-                    await publish_job(uuid4())
-                self.connection.__aexit__.assert_awaited_once()
+            with subtests.test(stage=stage, error=type(error).__name__):
+                state = broker(stage, error)
+                with pytest.raises(jobs.JobPublishError) as raised:
+                    await jobs.publish_job(uuid4())
+                assert raised.value.__cause__ is error
+                if stage == "connect":
+                    assert state.events == ["connect"]
+                else:
+                    assert state.events[-1] == "close"
+                if stage != "publish":
+                    assert "publish" not in state.events

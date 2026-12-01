@@ -50,3 +50,5 @@ This file describes how AI was used to build the project. Everything that is in 
 
     ### Tests
     - Do a critical review of all tests and let me know what is redundant and what is missing. Keep in mind that checking if a dependency works, for example if the aio_pika functions work, is seen as redundant since this will already be tested in the dependency itself. Also check if tests are not redundant or can not easily be combined into one test, to prevent the number of unittests from exploding and making the application unmaintainable. (**Did a review of the plan made some adjustments and then told AI to implement it**)
+    - Migrated everything from unnittest to pytest (**This is because I find pytest easier to run and maintain.**).
+    - Make sure all the tests are not using dependencies and can be run independently (**This required quite some reiteration, reviewing and fixing before it fulfills all the requirements**).

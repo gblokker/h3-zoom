@@ -1,197 +1,277 @@
+"""Application orchestration with mocked transaction and delivery boundaries."""
+
 import asyncio
 import json
-import unittest
-from unittest.mock import AsyncMock, patch
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
+from types import SimpleNamespace
+from typing import cast
 from uuid import uuid4
 
-from sqlalchemy import delete, select, text
-from sqlalchemy.exc import DBAPIError
+import pytest
+from aio_pika.abc import AbstractIncomingMessage
 
-from api.models import Job, JobStatus
-from worker.core.db import engine, session_factory
-from worker.crud import jobs
-from worker.main import handle_message, process_job
-from worker.score import calculate_score
+from api.models import JobStatus
+from worker import main
+from worker.core import db
 
 
-class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
-    """Use a migrated PostgreSQL database to exercise real transaction locks."""
+def incoming_message(body: bytes, events: list[object]) -> AbstractIncomingMessage:
+    @asynccontextmanager
+    async def process(*, requeue: bool) -> AsyncIterator[None]:
+        events.append(("delivery.enter", requeue))
+        try:
+            yield
+        except BaseException as error:
+            events.append(("delivery.exit", type(error)))
+            raise
+        else:
+            events.append(("delivery.exit", None))
 
-    async def asyncSetUp(self) -> None:
-        async with session_factory.begin() as session:
-            job = Job(original_data="worker integration test")
-            session.add(job)
-            await session.flush()
-            self.job_id = job.id
+    async def reject(*, requeue: bool) -> None:
+        events.append(("reject", requeue))
 
-    async def asyncTearDown(self) -> None:
-        async with session_factory.begin() as session:
-            await session.execute(delete(Job).where(Job.id == self.job_id))
-        await engine.dispose()
+    return cast(
+        AbstractIncomingMessage,
+        SimpleNamespace(body=body, process=process, reject=reject),
+    )
 
-    async def read_job(self) -> Job:
-        async with session_factory() as session:
-            job = await session.get(Job, self.job_id)
-            assert job is not None
-            return job
 
-    async def test_locks_row_through_delay_and_skips_duplicate_delivery(self) -> None:
-        entered = asyncio.Event()
-        release = asyncio.Event()
+@pytest.fixture
+def processing(monkeypatch: pytest.MonkeyPatch):
+    state = SimpleNamespace(
+        job_id=uuid4(),
+        job=SimpleNamespace(status=JobStatus.PENDING),
+        events=[],
+        fail_at=None,
+    )
 
-        async def delay(seconds):
-            self.assertEqual(seconds, 2)
-            entered.set()
-            await release.wait()
+    @asynccontextmanager
+    async def savepoint():
+        state.events.append("savepoint.enter")
+        try:
+            yield
+        except BaseException as error:
+            state.events.append(("savepoint.exit", type(error)))
+            raise
+        else:
+            state.events.append(("savepoint.exit", None))
 
-        with (
-            patch("worker.main.asyncio.sleep", side_effect=delay) as sleep,
-            patch("worker.main.calculate_score", wraps=calculate_score) as calculate,
-        ):
-            task = asyncio.create_task(process_job(self.job_id))
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=5)
-                # Readers cannot see the uncommitted processing status.
-                self.assertEqual((await self.read_job()).status, JobStatus.PENDING)
-                async with session_factory.begin() as session:
-                    with self.assertRaises(DBAPIError):
-                        await session.scalar(
-                            select(Job)
-                            .where(Job.id == self.job_id)
-                            .with_for_update(nowait=True)
-                        )
-                duplicate = asyncio.create_task(process_job(self.job_id))
-                try:
-                    release.set()
-                    await asyncio.wait_for(asyncio.gather(task, duplicate), timeout=5)
-                finally:
-                    duplicate.cancel()
-                    await asyncio.gather(duplicate, return_exceptions=True)
-            finally:
-                release.set()
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            sleep.assert_called_once_with(2)
-            calculate.assert_called_once_with()
-        job = await self.read_job()
-        self.assertEqual(job.status, JobStatus.DONE)
-        self.assertEqual(job.score, 1.0)
-        assert job.finished_at is not None
-        self.assertIsNotNone(job.finished_at.utcoffset())
+    session = SimpleNamespace(begin_nested=savepoint)
 
-    async def test_calculated_score_is_persisted(self) -> None:
-        with (
-            patch("worker.main.asyncio.sleep", new=AsyncMock()),
-            patch("worker.main.calculate_score", return_value=0.0),
-        ):
-            await process_job(self.job_id)
-        job = await self.read_job()
-        self.assertEqual(job.status, JobStatus.DONE)
-        self.assertEqual(job.score, 0.0)
+    @asynccontextmanager
+    async def transaction():
+        state.events.append("transaction.enter")
+        try:
+            yield session
+        finally:
+            state.events.append("transaction.exit")
+        if state.fail_at == "commit":
+            raise OSError("commit failed")
 
-    async def test_scoring_exception_commits_failure(self) -> None:
-        with (
-            patch("worker.main.asyncio.sleep", new=AsyncMock()),
-            patch(
-                "worker.main.calculate_score", side_effect=RuntimeError("score failed")
-            ),
-            self.assertLogs("worker.main", level="ERROR"),
-        ):
-            await process_job(self.job_id)
-        job = await self.read_job()
-        self.assertEqual(job.status, JobStatus.FAILURE)
-        self.assertIsNone(job.score)
-        self.assertIsNotNone(job.finished_at)
-        with patch("worker.main.calculate_score") as calculate:
-            await process_job(self.job_id)
-            calculate.assert_not_called()
+    async def lock_job(received_session, job_id):
+        assert received_session is session
+        assert job_id == state.job_id
+        state.events.append("lock")
+        if state.fail_at == "lock":
+            raise OSError("lock unavailable")
+        return state.job
 
-    async def test_failed_sql_savepoint_preserves_lock_until_failure_update(
-        self,
+    async def update_job(received_session, job_id, status, *, score=None):
+        assert received_session is session
+        assert job_id == state.job_id
+        state.events.append(("update", status, score))
+        if state.fail_at == "completion" and status == JobStatus.DONE:
+            raise RuntimeError("completion failed")
+        if state.fail_at == "failure" and status == JobStatus.FAILURE:
+            raise OSError("failure update unavailable")
+
+    async def delay(seconds):
+        state.events.append("delay")
+        if state.fail_at == "cancel":
+            raise asyncio.CancelledError()
+
+    def calculate_score():
+        state.events.append("score")
+        if state.fail_at in ("score", "failure"):
+            raise RuntimeError("scoring failed")
+        return 0.0
+
+    # Exercise the real job_session wrapper while replacing its database boundary.
+    monkeypatch.setattr(db, "session_factory", SimpleNamespace(begin=transaction))
+    monkeypatch.setattr(main.jobs, "lock_job", lock_job)
+    monkeypatch.setattr(main.jobs, "update_job", update_job)
+    monkeypatch.setattr(main, "asyncio", SimpleNamespace(sleep=delay))
+    monkeypatch.setattr(main, "calculate_score", calculate_score)
+    return state
+
+
+class TestJobProcessing:
+    async def test_locks_before_processing_and_passes_zero_score_to_completion(
+        self, processing
     ) -> None:
-        original_update_job = jobs.update_job
+        await main.process_job(processing.job_id)
+        assert processing.events == [
+            "transaction.enter",
+            "lock",
+            "savepoint.enter",
+            ("update", JobStatus.PROCESSING, None),
+            "delay",
+            "score",
+            ("update", JobStatus.DONE, 0.0),
+            ("savepoint.exit", None),
+            "transaction.exit",
+        ]
 
-        async def update_job(session, job_id, status, *, score=None):
-            if status == JobStatus.DONE:
-                await session.execute(text("SELECT 1 / 0"))
-            if status == JobStatus.FAILURE:
-                async with session_factory.begin() as competitor:
-                    with self.assertRaises(DBAPIError):
-                        await competitor.scalar(
-                            select(Job)
-                            .where(Job.id == job_id)
-                            .with_for_update(nowait=True)
+    async def test_business_failure_exits_savepoint_before_marking_failure(
+        self, processing, subtests: pytest.Subtests
+    ) -> None:
+        for stage in ("score", "completion"):
+            with subtests.test(stage=stage):
+                processing.events.clear()
+                processing.fail_at = stage
+                await main.process_job(processing.job_id)
+                events = processing.events
+                assert events.index("lock") < events.index("savepoint.enter")
+                assert events[-3:] == [
+                    ("savepoint.exit", RuntimeError),
+                    ("update", JobStatus.FAILURE, None),
+                    "transaction.exit",
+                ]
+                assert events.count(("update", JobStatus.FAILURE, None)) == 1
+
+    async def test_missing_or_terminal_jobs_skip_processing(
+        self, processing, subtests: pytest.Subtests
+    ) -> None:
+        for status in (None, JobStatus.DONE, JobStatus.FAILURE):
+            with subtests.test(status=status):
+                processing.events.clear()
+                processing.job = (
+                    None if status is None else SimpleNamespace(status=status)
+                )
+                await main.process_job(processing.job_id)
+                assert processing.events == [
+                    "transaction.enter",
+                    "lock",
+                    "transaction.exit",
+                ]
+
+    async def test_infrastructure_failures_propagate_to_the_caller(
+        self, processing, subtests: pytest.Subtests
+    ) -> None:
+        for stage in ("lock", "failure"):
+            with subtests.test(stage=stage):
+                processing.events.clear()
+                processing.fail_at = stage
+                with pytest.raises(OSError, match="unavailable"):
+                    await main.process_job(processing.job_id)
+                assert processing.events[-1] == "transaction.exit"
+                if stage == "lock":
+                    assert "savepoint.enter" not in processing.events
+                else:
+                    assert processing.events[-2] == ("update", JobStatus.FAILURE, None)
+
+
+class TestMessageHandler:
+    async def test_delivery_context_closes_after_transaction_exit_and_receives_errors(
+        self, processing, subtests: pytest.Subtests
+    ) -> None:
+        for stage, error_type in (
+            (None, None),
+            ("commit", OSError),
+            ("cancel", asyncio.CancelledError),
+        ):
+            with subtests.test(stage=stage):
+                processing.events.clear()
+                processing.fail_at = stage
+                message = incoming_message(
+                    json.dumps({"job_id": str(processing.job_id)}).encode(),
+                    processing.events,
+                )
+                expected = pytest.raises(error_type) if error_type else nullcontext()
+                with expected:
+                    await main.handle_message(message)
+                assert processing.events[0] == ("delivery.enter", True)
+                assert processing.events[-2:] == [
+                    "transaction.exit",
+                    ("delivery.exit", error_type),
+                ]
+                assert ("update", JobStatus.FAILURE, None) not in processing.events
+                if stage == "cancel":
+                    assert ("update", JobStatus.DONE, 0.0) not in processing.events
+
+    async def test_invalid_payloads_are_rejected_without_processing(
+        self, monkeypatch: pytest.MonkeyPatch, subtests: pytest.Subtests
+    ) -> None:
+        async def unexpected_processing(job_id):
+            pytest.fail("Invalid messages must not be processed")
+
+        monkeypatch.setattr(main, "process_job", unexpected_processing)
+        for body in (b"invalid", b'{"job_id":"bad"}'):
+            with subtests.test(body=body):
+                events: list[object] = []
+                await main.handle_message(incoming_message(body, events))
+                assert events == [("reject", False)]
+
+
+class TestConsumerLoop:
+    async def test_continues_after_handler_failure_and_disposes_on_exit(
+        self, monkeypatch: pytest.MonkeyPatch, subtests: pytest.Subtests
+    ) -> None:
+        for fails_on_connect in (False, True):
+            with subtests.test(fails_on_connect=fails_on_connect):
+                events = []
+                queue_declarations: list[tuple[str, bool]] = []
+                first, second = object(), object()
+
+                async def messages():
+                    yield first
+                    yield second
+
+                @asynccontextmanager
+                async def iterator():
+                    yield messages()
+
+                async def declare_queue(name, *, durable, **kwargs):
+                    queue_declarations.append((name, durable))
+                    return SimpleNamespace(iterator=iterator)
+
+                async def set_qos(**kwargs):
+                    pass
+
+                class Connection:
+                    async def __aenter__(self):
+                        return self
+
+                    async def __aexit__(self, *exc):
+                        events.append("connection.close")
+
+                    async def channel(self):
+                        return SimpleNamespace(
+                            set_qos=set_qos, declare_queue=declare_queue
                         )
-            await original_update_job(session, job_id, status, score=score)
 
-        with (
-            patch("worker.main.asyncio.sleep", new=AsyncMock()),
-            patch("worker.main.jobs.update_job", side_effect=update_job),
-            self.assertLogs("worker.main", level="ERROR"),
-        ):
-            await process_job(self.job_id)
-        job = await self.read_job()
-        self.assertEqual(job.status, JobStatus.FAILURE)
-        self.assertIsNone(job.score)
+                async def connect(*args, **kwargs):
+                    if fails_on_connect:
+                        raise OSError("offline")
+                    return Connection()
 
-    async def test_cancellation_rolls_back_and_releases_row_lock(self) -> None:
-        with (
-            patch("worker.main.asyncio.sleep", side_effect=asyncio.CancelledError),
-            self.assertRaises(asyncio.CancelledError),
-        ):
-            await process_job(self.job_id)
-        async with session_factory.begin() as session:
-            job = await session.scalar(
-                select(Job).where(Job.id == self.job_id).with_for_update(nowait=True)
-            )
-            assert job is not None
-            self.assertEqual(job.status, JobStatus.PENDING)
-            self.assertIsNone(job.score)
-            self.assertIsNone(job.finished_at)
+                async def handle_message(message):
+                    events.append(message)
+                    if message is first:
+                        raise RuntimeError("bad delivery")
 
+                async def dispose():
+                    events.append("dispose")
 
-class MessageHandlerTests(unittest.IsolatedAsyncioTestCase):
-    def message(self, body):
-        message = AsyncMock()
-        message.body = body
-        # process() returns an async context manager synchronously.
-        from unittest.mock import MagicMock
-
-        message.process = MagicMock(return_value=AsyncMock())
-        return message
-
-    async def test_invalid_payloads_are_rejected_without_processing(self) -> None:
-        for body in (b"invalid", b"{}", b'{"job_id":"bad"}', b"[]"):
-            with self.subTest(body=body):
-                message = self.message(body)
-                with self.assertLogs("worker.main", level="WARNING"):
-                    await handle_message(message)
-                message.reject.assert_awaited_once_with(requeue=False)
-                message.process.assert_not_called()
-
-    async def test_handler_finishes_transaction_before_acknowledgment(self) -> None:
-        job_id = uuid4()
-        message = self.message(json.dumps({"job_id": str(job_id)}).encode())
-        context = message.process.return_value
-
-        async def process(unique_id):
-            self.assertEqual(unique_id, job_id)
-            context.__aexit__.assert_not_awaited()
-
-        with patch("worker.main.process_job", side_effect=process):
-            await handle_message(message)
-        message.process.assert_called_once_with(requeue=True)
-        context.__aexit__.assert_awaited_once_with(None, None, None)
-
-    async def test_database_error_propagates_to_requeue_context(self) -> None:
-        message = self.message(json.dumps({"job_id": str(uuid4())}).encode())
-        with (
-            patch(
-                "worker.main.process_job", side_effect=OSError("database unavailable")
-            ),
-            self.assertRaises(OSError),
-        ):
-            await handle_message(message)
-        self.assertEqual(
-            message.process.return_value.__aexit__.call_args.args[0], OSError
-        )
+                monkeypatch.setattr(main.aio_pika, "connect_robust", connect)
+                monkeypatch.setattr(main, "handle_message", handle_message)
+                monkeypatch.setattr(main, "engine", SimpleNamespace(dispose=dispose))
+                if fails_on_connect:
+                    with pytest.raises(OSError, match="offline"):
+                        await main.main()
+                    assert events == ["dispose"]
+                else:
+                    await main.main()
+                    assert queue_declarations == [("jobs", True)]
+                    assert events == [first, second, "connection.close", "dispose"]

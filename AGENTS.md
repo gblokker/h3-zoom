@@ -75,7 +75,11 @@ frontend/src/
 
 - Place API tests under `api/tests/` and worker tests under `worker/tests/`.
 - Mirror source package directories within each service's `tests/` folder, using `test_<module>.py` for each source module without adding a directory for the module itself. For example, tests for `api/models/job.py` belong in `api/tests/models/test_job.py` (`tests.models.test_job`), tests for `api/core/db.py` belong in `api/tests/core/test_db.py`, and tests for `worker/main.py` belong in `worker/tests/test_main.py`.
-- Organize test cases in classes rather than standalone test functions. Use descriptive class names and test methods compatible with the project's test runner.
+- Use pytest with pytest-asyncio for Python tests. Organize test cases in plain classes named `Test...`, with methods named `test_...`; use pytest fixtures for setup and cleanup, plain assertions, and `pytest.raises` for expected exceptions. Do not import or use `unittest`, including `unittest.mock`, or mocking libraries that wrap it. Use pytest's `monkeypatch` with small, focused callables or objects instead.
+- Test application contracts and decisions, not behavior already guaranteed by dependencies. Avoid separate CRUD or model tests when endpoint or worker tests already exercise the same behavior.
+- Combine variations of one rule with pytest's `subtests` fixture and fresh state per case. Keep distinct failure guarantees separate rather than building large tests that exercise unrelated scenarios.
+- Tests must run without `.env` files, configured environment variables, Docker, PostgreSQL, RabbitMQ, or network access. Provide deterministic settings in `conftest.py` before application modules are imported, disable dotenv loading, and replace database engine/session factories and RabbitMQ connections. Fail immediately if a test attempts an unmocked external connection.
+- Keep test doubles limited to the boundaries used by the application. Do not implement an in-memory database or broker to simulate dependency behavior. Test application decisions, query construction, sequencing, and error propagation; do not claim that mocked tests verify real database constraints, migrations, transaction rollback, concurrent locks, or broker delivery. Remove tests that would only check the doubles themselves.
 
 ## Database migrations
 

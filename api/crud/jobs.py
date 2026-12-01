@@ -15,7 +15,10 @@ async def create_job(session: AsyncSession, *, original_data: str) -> Job:
 
 async def get_jobs(session: AsyncSession, *, limit: int, offset: int) -> list[Job]:
     result = await session.scalars(
-        select(Job).order_by(Job.created_at, Job.id).offset(offset).limit(limit)
+        select(Job)
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .offset(offset)
+        .limit(limit)
     )
     return list(result)
 

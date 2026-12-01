@@ -26,10 +26,10 @@ The frontend waits for the API to become healthy.
 Open http://localhost:5173 (override `FRONTEND_PORT` in `.env` if needed).
 Click **Create job** to open the input dialog, enter job input, and submit.
 The table displays at most 10 jobs
-per page, oldest first, with **Previous** and **Next** controls. Use **Refresh**
+per page, newest first, with **Previous** and **Next** controls. Use **Refresh**
 to update the current page. There is no polling; a comment in `useJobs.ts`
 notes where it could be added. Creating a job also refreshes the current page;
-new jobs appear at the end of the list, and a success message shows their ID.
+new jobs appear at the start of the list, and a success message shows their ID.
 
 The frontend uses native `fetch` in `frontend/src/services/api.ts`. Browser
 requests go to `/api`; Nginx proxies them to the backend, so no CORS configuration
@@ -184,7 +184,8 @@ cancellation, and failure handling using real PostgreSQL transactions.
   without a message. A broker error returns 503 with the saved `unique_id` in
   `detail`; delivery may be uncertain, so retrying can create another job.
 - `GET /jobs/all?limit=50&offset=0` returns `{"jobs": [...]}`, ordered by
-  `created_at` then `id`. The default limit is 50 (allowed range 1–100), and
+  `created_at` descending, then `id` descending to break ties. The default limit
+  is 50 (allowed range 1–100), and
   offset defaults to 0 (minimum 0). A page past the end returns an empty list.
 - `GET /jobs/{unique_id}` returns one job, or 404 if it does not exist.
 

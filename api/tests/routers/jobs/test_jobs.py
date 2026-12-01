@@ -32,7 +32,7 @@ class JobsEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.jobs = [
             Job(
                 original_data=f"test job {index}",
-                created_at=datetime(2000, 1, 1, tzinfo=UTC),
+                created_at=datetime(2000, 1, 1 + index // 2, tzinfo=UTC),
             )
             for index in range(3)
         ]
@@ -41,7 +41,9 @@ class JobsEndpointTests(unittest.IsolatedAsyncioTestCase):
         all_jobs = list(await self.session.scalars(select(Job)))
         self.expected_ids = [
             str(job.id)
-            for job in sorted(all_jobs, key=lambda job: (job.created_at, job.id))
+            for job in sorted(
+                all_jobs, key=lambda job: (job.created_at, job.id), reverse=True
+            )
         ]
 
         async def override_session():
@@ -109,7 +111,7 @@ class JobsEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 422)
         publish.assert_not_awaited()
 
-    async def test_list_paginates_in_stable_order(self) -> None:
+    async def test_list_paginates_newest_first_with_stable_ties(self) -> None:
         for offset in (0, 1, 2):
             response = await self.client.get(
                 "/jobs/all", params={"offset": offset, "limit": 2}

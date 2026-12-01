@@ -15,7 +15,7 @@ export function JobsTable({ jobs, isLoading, error }: JobsTableProps) {
   return (
     <div className="table-container">
       <table aria-busy={isLoading}>
-        <caption>Jobs, oldest first</caption>
+        <caption>Jobs, newest first</caption>
         <thead>
           <tr>
             <th scope="col">ID</th>

@@ -71,6 +71,12 @@ frontend/src/
 - Use async database connections and async database operations throughout the worker.
 - Avoid blocking I/O in async job-processing code.
 
+## Python tests
+
+- Place API tests under `api/tests/` and worker tests under `worker/tests/`.
+- Mirror the source module structure within each service's `tests/` folder. For example, tests for `api/core/db.py` belong under `api/tests/core/db/` (`tests.core.db`), and tests for `worker/core/db.py` belong under `worker/tests/core/db/`.
+- Organize test cases in classes rather than standalone test functions. Use descriptive class names and test methods compatible with the project's test runner.
+
 ## Database migrations
 
 - Manage database schema versions through Alembic.

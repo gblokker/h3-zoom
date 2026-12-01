@@ -1,17 +1,18 @@
 [project]
 name = "api"
 version = "0.1.0"
-description = "Add your description here"
+description = "H3 Zoom backend and database tooling"
 readme = "README.md"
 authors = [
     { name = "gblokker", email = "goofb@live.nl" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "alembic>=1.17,<2",
+    "asyncpg>=0.31,<1",
+    "pydantic-settings>=2.12,<3",
+    "sqlalchemy[asyncio]>=2.0.44,<3",
+]
 
-[project.scripts]
-api = "api:main"
-
-[build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
-build-backend = "uv_build"
+[tool.uv]
+package = false

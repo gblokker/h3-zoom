@@ -1,7 +1,8 @@
+from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import Enum, Text, Uuid, text
+from sqlalchemy import DateTime, Enum, Text, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.models.base import Base
@@ -21,6 +22,10 @@ class Job(Base):
         Uuid, primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
     )
     original_data: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[JobStatus] = mapped_column(
         Enum(
             JobStatus,

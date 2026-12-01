@@ -1,4 +1,5 @@
 """Integration checks against a migrated PostgreSQL database; writes roll back."""
+from datetime import datetime, timezone
 import unittest
 from uuid import UUID
 
@@ -6,13 +7,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from api.core.settings import get_settings
+from api.core.settings import settings
 from api.models import Job, JobStatus
 
 
-class DatabaseTests(unittest.IsolatedAsyncioTestCase):
+class JobTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.engine = create_async_engine(str(get_settings().database_url))
+        self.engine = create_async_engine(str(settings.database_url))
         self.session = AsyncSession(self.engine, expire_on_commit=False)
 
     async def asyncTearDown(self) -> None:
@@ -26,21 +27,46 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         await self.session.flush()
         self.assertIsInstance(job.id, UUID)
         self.assertEqual(job.status, JobStatus.PENDING)
+        self.assertIsNotNone(job.created_at.utcoffset())
+        self.assertIsNone(job.finished_at)
+        created_at = job.created_at
         for status in JobStatus:
             job.status = status
             await self.session.flush()
             await self.session.refresh(job)
             self.assertEqual(job.status, status)
         self.assertEqual(job.original_data, "Example input\nwith unicode: 🌍")
+        self.assertEqual(job.created_at, created_at)
 
     async def test_direct_sql_defaults(self) -> None:
         row = (
             await self.session.execute(
-                text("INSERT INTO jobs (original_data) VALUES ('raw input') RETURNING id, status")
+                text(
+                    "INSERT INTO jobs (original_data) VALUES ('raw input') "
+                    "RETURNING id, status, created_at, finished_at"
+                )
             )
         ).one()
         self.assertIsInstance(row.id, UUID)
         self.assertEqual(row.status, "pending")
+        self.assertIsNotNone(row.created_at.utcoffset())
+        self.assertIsNone(row.finished_at)
+
+    async def test_finished_at_round_trip_for_terminal_statuses(self) -> None:
+        finished_at = datetime(2026, 12, 1, 12, 30, tzinfo=timezone.utc)
+        for status in (JobStatus.DONE, JobStatus.FAILURE):
+            job = Job(original_data="finished input", status=status, finished_at=finished_at)
+            self.session.add(job)
+            await self.session.flush()
+            await self.session.refresh(job)
+            self.assertEqual(job.finished_at, finished_at)
+            self.assertIsNotNone(job.finished_at.utcoffset())
+
+    async def test_database_rejects_null_created_at(self) -> None:
+        with self.assertRaises(IntegrityError):
+            await self.session.execute(
+                text("INSERT INTO jobs (original_data, created_at) VALUES ('input', NULL)")
+            )
 
     async def test_database_rejects_unknown_status(self) -> None:
         with self.assertRaises(DBAPIError):

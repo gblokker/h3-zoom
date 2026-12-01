@@ -45,8 +45,14 @@ docker compose up -d --force-recreate pgadmin
 | `id` | UUID | Primary key, generated automatically |
 | `original_data` | TEXT | Required |
 | `status` | PostgreSQL enum | Required; `pending` (default), `failure`, `processing`, `done` |
+| `created_at` | TIMESTAMPTZ | Required; defaults to the database transaction's current time |
+| `finished_at` | TIMESTAMPTZ | Optional; set when processing ends in `done` or `failure` |
 
 Both ORM inserts and direct SQL inserts receive UUID and status defaults.
+Timestamps are timezone-aware. Processing code must explicitly set `finished_at`
+when it records a terminal status. Migration `0002` gives existing rows the
+migration time as `created_at`; their original creation and finish times are
+unknown, so `finished_at` remains empty.
 Import models from `api.models`; do not duplicate them in the worker.
 Use `api.core.db.get_session` as the API session dependency and
 `get_session_factory()` for worker sessions. Explicitly commit writes and call
@@ -79,5 +85,5 @@ Run the database integration checks against a migrated database (test writes
 are rolled back):
 
 ```sh
-uv run --project api python -m unittest discover -s database/tests -v
+uv run --project api python -m unittest discover -s api/tests -t . -v
 ```

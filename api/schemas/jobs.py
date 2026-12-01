@@ -16,6 +16,7 @@ class Job(BaseModel):
     unique_id: UUID = Field(validation_alias="id")
     original_data: str
     status: JobStatus
+    score: float | None
     created_at: datetime
     finished_at: datetime | None
 

@@ -11,6 +11,7 @@ from api.models import Job, JobStatus
 from worker.core.db import engine, session_factory
 from worker.crud import jobs
 from worker.main import handle_message, process_job
+from worker.score import calculate_score
 
 
 class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
@@ -43,7 +44,10 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
             entered.set()
             await release.wait()
 
-        with patch("worker.main.asyncio.sleep", side_effect=delay) as sleep:
+        with (
+            patch("worker.main.asyncio.sleep", side_effect=delay) as sleep,
+            patch("worker.main.calculate_score", wraps=calculate_score) as calculate,
+        ):
             task = asyncio.create_task(process_job(self.job_id))
             try:
                 await asyncio.wait_for(entered.wait(), timeout=5)
@@ -68,30 +72,46 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             sleep.assert_called_once_with(2)
+            calculate.assert_called_once_with()
         job = await self.read_job()
         self.assertEqual(job.status, JobStatus.DONE)
+        self.assertEqual(job.score, 1.0)
         assert job.finished_at is not None
         self.assertIsNotNone(job.finished_at.utcoffset())
 
-    async def test_processing_exception_commits_failure(self) -> None:
+    async def test_calculated_score_is_persisted(self) -> None:
         with (
-            patch("worker.main.asyncio.sleep", side_effect=RuntimeError("work failed")),
+            patch("worker.main.asyncio.sleep", new=AsyncMock()),
+            patch("worker.main.calculate_score", return_value=0.0),
+        ):
+            await process_job(self.job_id)
+        job = await self.read_job()
+        self.assertEqual(job.status, JobStatus.DONE)
+        self.assertEqual(job.score, 0.0)
+
+    async def test_scoring_exception_commits_failure(self) -> None:
+        with (
+            patch("worker.main.asyncio.sleep", new=AsyncMock()),
+            patch(
+                "worker.main.calculate_score", side_effect=RuntimeError("score failed")
+            ),
             self.assertLogs("worker.main", level="ERROR"),
         ):
             await process_job(self.job_id)
         job = await self.read_job()
         self.assertEqual(job.status, JobStatus.FAILURE)
+        self.assertIsNone(job.score)
         self.assertIsNotNone(job.finished_at)
-        with patch("worker.main.asyncio.sleep") as sleep:
+        with patch("worker.main.calculate_score") as calculate:
             await process_job(self.job_id)
-            sleep.assert_not_called()
+            calculate.assert_not_called()
 
     async def test_failed_sql_savepoint_preserves_lock_until_failure_update(
         self,
     ) -> None:
-        original_set_status = jobs.set_status
+        original_update_job = jobs.update_job
 
-        async def set_status(session, job_id, status):
+        async def update_job(session, job_id, status, *, score=None):
             if status == JobStatus.DONE:
                 await session.execute(text("SELECT 1 / 0"))
             if status == JobStatus.FAILURE:
@@ -102,15 +122,17 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
                             .where(Job.id == job_id)
                             .with_for_update(nowait=True)
                         )
-            await original_set_status(session, job_id, status)
+            await original_update_job(session, job_id, status, score=score)
 
         with (
             patch("worker.main.asyncio.sleep", new=AsyncMock()),
-            patch("worker.main.jobs.set_status", side_effect=set_status),
+            patch("worker.main.jobs.update_job", side_effect=update_job),
             self.assertLogs("worker.main", level="ERROR"),
         ):
             await process_job(self.job_id)
-        self.assertEqual((await self.read_job()).status, JobStatus.FAILURE)
+        job = await self.read_job()
+        self.assertEqual(job.status, JobStatus.FAILURE)
+        self.assertIsNone(job.score)
 
     async def test_cancellation_rolls_back_and_releases_row_lock(self) -> None:
         with (
@@ -124,6 +146,7 @@ class JobProcessingTests(unittest.IsolatedAsyncioTestCase):
             )
             assert job is not None
             self.assertEqual(job.status, JobStatus.PENDING)
+            self.assertIsNone(job.score)
             self.assertIsNone(job.finished_at)
 
 

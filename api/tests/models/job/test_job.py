@@ -28,6 +28,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         await self.session.flush()
         self.assertIsInstance(job.id, UUID)
         self.assertEqual(job.status, JobStatus.PENDING)
+        self.assertIsNone(job.score)
         self.assertIsNotNone(job.created_at.utcoffset())
         self.assertIsNone(job.finished_at)
         created_at = job.created_at
@@ -44,14 +45,22 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             await self.session.execute(
                 text(
                     "INSERT INTO jobs (original_data) VALUES ('raw input') "
-                    "RETURNING id, status, created_at, finished_at"
+                    "RETURNING id, status, score, created_at, finished_at"
                 )
             )
         ).one()
         self.assertIsInstance(row.id, UUID)
         self.assertEqual(row.status, "pending")
+        self.assertIsNone(row.score)
         self.assertIsNotNone(row.created_at.utcoffset())
         self.assertIsNone(row.finished_at)
+
+    async def test_score_round_trip(self) -> None:
+        job = Job(original_data="scored input", score=0.75)
+        self.session.add(job)
+        await self.session.flush()
+        await self.session.refresh(job)
+        self.assertEqual(job.score, 0.75)
 
     async def test_finished_at_round_trip_for_terminal_statuses(self) -> None:
         finished_at = datetime(2026, 12, 1, 12, 30, tzinfo=UTC)

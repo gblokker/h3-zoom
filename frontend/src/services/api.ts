@@ -1,6 +1,7 @@
 export interface Job {
   unique_id: string;
   original_data: string;
+  score: number | null;
   status: 'pending' | 'failure' | 'processing' | 'done';
   created_at: string;
   finished_at: string | null;

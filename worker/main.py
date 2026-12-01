@@ -10,6 +10,7 @@ from api.models import JobStatus
 from worker.core.db import engine, job_session
 from worker.core.settings import settings
 from worker.crud import jobs
+from worker.score import calculate_score
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +32,13 @@ async def process_job(job_id: UUID) -> None:
             # Acquire the lock BEFORE the savepoint so it survives its rollback.
             # A failed SQL statement can then roll back without losing the lock.
             async with session.begin_nested():
-                await jobs.set_status(session, job_id, JobStatus.PROCESSING)
+                await jobs.update_job(session, job_id, JobStatus.PROCESSING)
                 await asyncio.sleep(2)
-                await jobs.set_status(session, job_id, JobStatus.DONE)
+                score = calculate_score()
+                await jobs.update_job(session, job_id, JobStatus.DONE, score=score)
         except Exception:
             logger.exception("Processing failed for job %s", job_id)
-            await jobs.set_status(session, job_id, JobStatus.FAILURE)
+            await jobs.update_job(session, job_id, JobStatus.FAILURE)
 
 
 async def handle_message(message: AbstractIncomingMessage) -> None:

@@ -77,6 +77,7 @@ class JobsEndpointTests(unittest.IsolatedAsyncioTestCase):
         publish.assert_awaited_once_with(UUID(data["unique_id"]))
         self.assertEqual(data["status"], "pending")
         self.assertEqual(data["original_data"], "new job input")
+        self.assertIsNone(data["score"])
         self.assertIsNotNone(data["created_at"])
         self.assertIsNone(data["finished_at"])
 
@@ -137,12 +138,15 @@ class JobsEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_job_exposes_unique_id_and_fields(self) -> None:
         job = self.jobs[0]
+        job.score = 0.75
+        await self.session.flush()
         response = await self.client.get(f"/jobs/{job.id}")
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(UUID(data["unique_id"]), job.id)
         self.assertEqual(data["original_data"], job.original_data)
         self.assertEqual(data["status"], "pending")
+        self.assertEqual(data["score"], 0.75)
         self.assertIsNotNone(datetime.fromisoformat(data["created_at"]).utcoffset())
         self.assertIsNone(data["finished_at"])
 

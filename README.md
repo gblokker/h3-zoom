@@ -118,6 +118,7 @@ Compose supplies the API's internal broker URL using `RABBITMQ_USER` and
 | --- | --- | --- |
 | `id` | UUID | Primary key, generated automatically |
 | `original_data` | TEXT | Required |
+| `score` | FLOAT | Optional; calculated by the worker on successful processing |
 | `status` | PostgreSQL enum | Required; `pending` (default), `failure`, `processing`, `done` |
 | `created_at` | TIMESTAMPTZ | Required; defaults to the database transaction's current time |
 | `finished_at` | TIMESTAMPTZ | Optional; set when processing ends in `done` or `failure` |
@@ -127,6 +128,7 @@ Timestamps are timezone-aware. Processing code must explicitly set `finished_at`
 when it records a terminal status. Migration `0002` gives existing rows the
 migration time as `created_at`; their original creation and finish times are
 unknown, so `finished_at` remains empty.
+Migration `0003` adds `score`; existing and new jobs have no score until calculated.
 Import models from `api.models`; do not duplicate them in the worker.
 Use `api.core.db.SessionDep` for route parameters (for example,
 `async def read_jobs(db: SessionDep): ...`). This uses FastAPI's `Depends` and
@@ -148,7 +150,11 @@ Compose supplies both. `worker.crud.jobs` owns database operations, while
 
 Each job runs in one database transaction. A `SELECT ... FOR UPDATE` locks the
 requested row before setting `processing`, awaiting a nonblocking two-second
-delay, then setting `done` and `finished_at`. Processing exceptions roll back a
+delay, then calculating the score and saving it together with `done` and
+`finished_at` in one update. `worker.crud.jobs.update_job` accepts an optional
+score; omitting it preserves the existing score.
+`worker.score.calculate_score()` currently always returns `1.0`.
+Processing exceptions roll back the score and other changes within a
 savepoint and set `failure` and `finished_at` while retaining the row lock.
 The lock is released only when the outer transaction commits or rolls back.
 Other sessions therefore see the previous status until the final status commits;
@@ -190,7 +196,7 @@ cancellation, and failure handling using real PostgreSQL transactions.
 - `GET /jobs/{unique_id}` returns one job, or 404 if it does not exist.
 
 Job responses include `unique_id` (the database `id` UUID), `original_data`,
-`status`, `created_at`, and `finished_at`. Invalid UUIDs and pagination values
+`status`, `score`, `created_at`, and `finished_at`. Invalid UUIDs and pagination values
 return 422. The router is registered on `api.main.app`.
 
 ## Python development checks

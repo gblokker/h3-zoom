@@ -1,7 +1,8 @@
 # H3 Zoom
 
 The database foundation uses PostgreSQL, SQLAlchemy's async ORM with `asyncpg`,
-and Alembic. API endpoints, the frontend, and the worker are not implemented yet.
+and Alembic. The FastAPI backend provides job read endpoints. The frontend and
+worker are not implemented yet.
 
 ## Start locally
 
@@ -14,8 +15,21 @@ Set the credentials in `.env` first; keep `DATABASE_URL` consistent with the
 `POSTGRES_*` values. Use URL-safe local credentials because Compose interpolates
 them into its connection URL. PostgreSQL data persists in a Docker volume.
 The `migrate` service waits for PostgreSQL to become healthy, applies all
-migrations, and exits successfully. Future application services must depend on
-`migrate` with `condition: service_completed_successfully`.
+migrations, and exits successfully. The API waits for PostgreSQL readiness and
+successful migration completion before starting.
+
+## FastAPI
+
+The API runs at http://localhost:8000, with interactive documentation at
+http://localhost:8000/docs. Set `API_PORT` in `.env` to change the host port.
+
+`api/Dockerfile` uses a build stage to install locked dependencies with `uv`
+and copies the resulting virtual environment into the runtime image. It runs
+Uvicorn without hot reload or source bind mounts. Rebuild after code changes:
+
+```sh
+docker compose up -d --build api
+```
 
 ## pgAdmin
 
@@ -36,6 +50,22 @@ After updating the configuration, recreate pgAdmin with:
 docker compose up -d --force-recreate pgadmin
 ```
 
+## RabbitMQ
+
+Add the `RABBITMQ_*` variables from `.env.example` to your `.env` if you already
+have one, and choose a password before starting Compose.
+
+Open http://localhost:15672 for the management UI and log in with
+`RABBITMQ_USER` and `RABBITMQ_PASSWORD`. The AMQP broker is available on
+`localhost:5672` from the host and `rabbitmq:5672` from other Compose services.
+Both published ports are bound to localhost; override `RABBITMQ_PORT` or
+`RABBITMQ_MANAGEMENT_PORT` in `.env` if needed.
+
+RabbitMQ data persists in the `rabbitmq_data` volume. The configured credentials
+initialize a new data volume; changing them in `.env` does not update existing
+RabbitMQ users. Future services that need RabbitMQ should depend on `rabbitmq`
+with `condition: service_healthy`.
+
 ## Model
 
 `api.models.Job` maps to `jobs` and is shared by the API and future worker:
@@ -54,9 +84,26 @@ when it records a terminal status. Migration `0002` gives existing rows the
 migration time as `created_at`; their original creation and finish times are
 unknown, so `finished_at` remains empty.
 Import models from `api.models`; do not duplicate them in the worker.
-Use `api.core.db.get_session` as the API session dependency and
-`get_session_factory()` for worker sessions. Explicitly commit writes and call
-`dispose_engine()` during service shutdown.
+Use `api.core.db.SessionDep` for route parameters (for example,
+`async def read_jobs(db: SessionDep): ...`). This uses FastAPI's `Depends` and
+`yield` pattern to provide one async session per request and close it afterward,
+rolling back any uncommitted transaction. Explicitly commit successful writes.
+The engine and session factory are shared at module scope without caching
+decorators; creating the engine does not open a database connection.
+The API lifespan handler awaits `engine.dispose()` at shutdown.
+Workers can use `async with session_factory() as session:` from `api.core.db`
+and must await `engine.dispose()` during their own shutdown.
+
+## Job endpoints
+
+- `GET /jobs/all?limit=50&offset=0` returns `{"jobs": [...]}`, ordered by
+  `created_at` then `id`. The default limit is 50 (allowed range 1–100), and
+  offset defaults to 0 (minimum 0). A page past the end returns an empty list.
+- `GET /jobs/{unique_id}` returns one job, or 404 if it does not exist.
+
+Job responses include `unique_id` (the database `id` UUID), `original_data`,
+`status`, `created_at`, and `finished_at`. Invalid UUIDs and pagination values
+return 422. The router is registered on `api.main.app`.
 
 ## Migrations
 

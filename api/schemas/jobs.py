@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.models import JobStatus
 
 
-class Jobs(BaseModel):
+class Job(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     unique_id: UUID = Field(validation_alias="id")
@@ -16,5 +16,5 @@ class Jobs(BaseModel):
     finished_at: datetime | None
 
 
-class GetJobs(BaseModel):
-    jobs: list[Jobs]
+class Jobs(BaseModel):
+    jobs: list[Job]

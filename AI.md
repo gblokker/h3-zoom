@@ -12,7 +12,7 @@ This file describes how AI was used to build the project. Everything that is in 
     - Add rabbitmq instance with ui to the docker compose.
 
     ### Api
-    - Add crud and two endpoints, one to get all the jobs with limit and offset and one to just get a job based on unique_id part of the code is already there (**part of the code was already written**).
+    - Add crud and two endpoints, one to get all the jobs with limit and offset and one to just get a job based on unique_id part of the code is already there (**part of the code was already written so that the AI stuck to structure I wanted**).
     - Add the fastapi instance as docker image to the docker compose, make sure you have a build fase. (**added instruction to remove hot reload to prevent complexity**)
     - Review the docker image just created for security and efficiency, especially check user rights and root access. (**implement only the new user to prevent root access**)
     - To the api add a create endpoint for creating a job. Make sure of the following:
@@ -47,3 +47,6 @@ This file describes how AI was used to build the project. Everything that is in 
     No polling has to be done for a refresh, just make a note in the code that this is a possibility.
     (**Required refining on making sure the docker image runs nginx and not npm dev.**)
     (**Required refining on making sure the create job is a pop up screen and a not a field in the table.**)
+
+    ### Tests
+    - Do a critical review of all tests and let me know what is redundant and what is missing. Keep in mind that checking if a dependency works, for example if the aio_pika functions work, is seen as redundant since this will already be tested in the dependency itself. Also check if tests are not redundant or can not easily be combined into one test, to prevent the number of unittests from exploding and making the application unmaintainable. (**Did a review of the plan made some adjustments and then told AI to implement it**)

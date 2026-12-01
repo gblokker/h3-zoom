@@ -74,7 +74,7 @@ frontend/src/
 ## Python tests
 
 - Place API tests under `api/tests/` and worker tests under `worker/tests/`.
-- Mirror the source module structure within each service's `tests/` folder. For example, tests for `api/core/db.py` belong under `api/tests/core/db/` (`tests.core.db`), and tests for `worker/core/db.py` belong under `worker/tests/core/db/`.
+- Mirror source package directories within each service's `tests/` folder, using `test_<module>.py` for each source module without adding a directory for the module itself. For example, tests for `api/models/job.py` belong in `api/tests/models/test_job.py` (`tests.models.test_job`), tests for `api/core/db.py` belong in `api/tests/core/test_db.py`, and tests for `worker/main.py` belong in `worker/tests/test_main.py`.
 - Organize test cases in classes rather than standalone test functions. Use descriptive class names and test methods compatible with the project's test runner.
 
 ## Database migrations

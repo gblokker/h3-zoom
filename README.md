@@ -1,7 +1,7 @@
 # H3 Zoom
 
 The database foundation uses PostgreSQL, SQLAlchemy's async ORM with `asyncpg`,
-and Alembic. The FastAPI backend provides job read endpoints. The frontend and
+and Alembic. The FastAPI backend provides job creation and read endpoints. The frontend and
 worker are not implemented yet.
 
 ## Start locally
@@ -16,7 +16,7 @@ Set the credentials in `.env` first; keep `DATABASE_URL` consistent with the
 them into its connection URL. PostgreSQL data persists in a Docker volume.
 The `migrate` service waits for PostgreSQL to become healthy, applies all
 migrations, and exits successfully. The API waits for PostgreSQL readiness and
-successful migration completion before starting.
+successful migration completion and RabbitMQ readiness before starting.
 
 ## FastAPI
 
@@ -66,6 +66,10 @@ initialize a new data volume; changing them in `.env` does not update existing
 RabbitMQ users. Future services that need RabbitMQ should depend on `rabbitmq`
 with `condition: service_healthy`.
 
+Host Python commands also require `RABBITMQ_URL` in `.env` (see `.env.example`).
+Compose supplies the API's internal broker URL using `RABBITMQ_USER` and
+`RABBITMQ_PASSWORD`; use URL-safe credentials or URL-encode special characters.
+
 ## Model
 
 `api.models.Job` maps to `jobs` and is shared by the API and future worker:
@@ -96,6 +100,14 @@ and must await `engine.dispose()` during their own shutdown.
 
 ## Job endpoints
 
+- `POST /jobs` accepts `{"original_data": "job input"}` and returns the created
+  job with HTTP 201. It commits the database row with status `pending` first,
+  then ensures the durable RabbitMQ queue `jobs` exists and publishes a persistent
+  JSON message `{"job_id": "<UUID>"}` with publisher confirmation.
+  Atomicity is not guaranteed: the outbox pattern is intentionally omitted to
+  avoid complexity. A broker failure or process crash can leave a pending job
+  without a message. A broker error returns 503 with the saved `unique_id` in
+  `detail`; delivery may be uncertain, so retrying can create another job.
 - `GET /jobs/all?limit=50&offset=0` returns `{"jobs": [...]}`, ordered by
   `created_at` then `id`. The default limit is 50 (allowed range 1–100), and
   offset defaults to 0 (minimum 0). A page past the end returns an empty list.

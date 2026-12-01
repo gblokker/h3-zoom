@@ -5,9 +5,32 @@ from fastapi import APIRouter, HTTPException, Query
 
 from api.core.db import SessionDep
 from api.crud import jobs as crud
-from api.schemas.jobs import Job, Jobs
+from api.schemas.jobs import Job, JobCreate, Jobs
+from api.services.jobs import JobPublishError, publish_job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+
+
+@router.post("", response_model=Job, status_code=201)
+async def create_job(data: JobCreate, db: SessionDep) -> Job:
+    """Commit a pending job, then publish it to RabbitMQ.
+
+    Atomicity is not guaranteed between the database and RabbitMQ. The outbox
+    pattern is intentionally avoided to keep complexity down: a publish failure
+    or process crash can leave a pending job without a queued message.
+    """
+    job = await crud.create_job(db, original_data=data.original_data)
+    try:
+        await publish_job(job.id)
+    except JobPublishError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Job saved as pending, but queue delivery could not be confirmed",
+                "unique_id": str(job.id),
+            },
+        ) from exc
+    return Job.model_validate(job)
 
 
 @router.get("/all", response_model=Jobs)

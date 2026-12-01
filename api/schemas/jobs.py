@@ -6,6 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.models import JobStatus
 
 
+class JobCreate(BaseModel):
+    original_data: str
+
+
 class Job(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

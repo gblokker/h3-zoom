@@ -125,3 +125,9 @@ applying them. Alembic uses the same model metadata as the API and worker.
 
 See [AI.md](AI.md) for how AI was used to build this application, including feature
 prompts, code reviews, and manual adjustments to generated code.
+
+## AWS
+
+Deploy the frontend, FastAPI backend, and worker as separate ECS services on Fargate, with images stored in ECR. A public Application Load Balancer routes traffic to Nginx, which serves the frontend and proxies /api requests to the private backend through ECS Service Connect. Use RDS for PostgreSQL, Amazon MQ for RabbitMQ, Secrets Manager for credentials, and CloudWatch for logs.
+
+![AWS deployment architecture for a distributed app](docs/aws_distributed_app.drawio.png)

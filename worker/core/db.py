@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -10,7 +10,7 @@ session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
 
 @asynccontextmanager
-async def job_session() -> AsyncIterator[AsyncSession]:
+async def job_session() -> AsyncGenerator[AsyncSession]:
     """Commit on success; roll back on errors or cancellation and release locks."""
     async with session_factory.begin() as session:
         yield session

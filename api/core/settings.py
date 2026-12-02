@@ -16,4 +16,4 @@ class Settings(BaseSettings):
         return value
 
 
-settings = Settings() # type: ignore
+settings = Settings()

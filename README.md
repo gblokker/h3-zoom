@@ -35,6 +35,7 @@ Known limitations:
 - The worker has no application-level startup retry/backoff loop. Restarting the
   process after fatal startup errors is left to infrastructure. Established
   RabbitMQ connections use `aio-pika`'s robust reconnection support.
+- Database models and operations would typically reside in a separate package shared by the API and worker. For simplicity, the worker currently imports the models directly from the API package.
 
 ## Run locally
 
@@ -56,16 +57,6 @@ and worker start. PostgreSQL, RabbitMQ, and pgAdmin data persist in Docker volum
 | API documentation | http://localhost:8000/docs |
 | RabbitMQ management | http://localhost:15672 (use the credentials in `.env`) |
 | pgAdmin | http://localhost:5050 (database connection is preconfigured) |
-
-The API reloads on source changes. Rebuild the frontend or worker after changes
-with `docker compose up -d --build frontend worker`. Stop the app with
-`docker compose down`; named data volumes are retained.
-
-For frontend hot reload on the host, install Node.js 24, keep the API running,
-and run `npm ci` followed by `npm run dev` from `frontend/`. Stop the Compose
-frontend first with `docker compose stop frontend` to free port 5173. Vite proxies
-`/api` to `http://localhost:8000`; override `API_PROXY_TARGET` in
-`frontend/.env.local` if needed.
 
 ## Tests, mypy, and Ruff
 
